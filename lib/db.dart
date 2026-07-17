@@ -40,6 +40,21 @@ class DBProvider {
     return await db.insert('reports', row);
   }
 
+  Future<Map<String, dynamic>?> getLatestReport() async {
+    final db = await database;
+    final List<Map<String, Object?>> rows = await db.query(
+      'reports',
+      orderBy: 'id DESC',
+      limit: 1,
+    );
+
+    if (rows.isEmpty) {
+      return null;
+    }
+
+    return rows.first;
+  }
+
   Future close() async {
     final db = await database;
     db.close();

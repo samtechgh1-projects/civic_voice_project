@@ -1,11 +1,25 @@
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'db.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  // Initialize sqlite FFI on desktop platforms so `sqflite` openDatabase works.
+  if (!kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS)) {
+    try {
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+    } catch (_) {
+      // If initialization fails, we still continue; DB calls will surface clearer errors.
+    }
+  }
+
   runApp(const CivicVoiceApp());
 }
 
@@ -146,6 +160,48 @@ class _LoginPageState extends State<LoginPage> {
     super.dispose();
   }
 
+  bool _isValidEmail(String email) {
+    const pattern = r'^[^@\s]+@[^@\s]+\.[^@\s]+$';
+    return RegExp(pattern).hasMatch(email);
+  }
+
+  void _showMessage(String message, {bool isError = false}) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? Colors.red : Colors.green,
+      ),
+    );
+  }
+
+  void _loginUser() {
+    final email = _emailController.text.trim();
+    final password = _passwordController.text.trim();
+
+    if (email.isEmpty || password.isEmpty) {
+      _showMessage('Please enter your email and password.', isError: true);
+      return;
+    }
+
+    if (!_isValidEmail(email)) {
+      _showMessage('Please enter a valid email address.', isError: true);
+      return;
+    }
+
+    const validEmail = 'samtechgh1@gmail.com';
+    const validPassword = 'SamGTCU@GH.1';
+
+    if (email.toLowerCase() != validEmail.toLowerCase() ||
+        password != validPassword) {
+      _showMessage('Incorrect email or password.', isError: true);
+      return;
+    }
+
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const CivicVoiceHome()),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -252,11 +308,10 @@ class _LoginPageState extends State<LoginPage> {
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
-                  onPressed: () => Navigator.of(context).pushReplacement(
-                    MaterialPageRoute(builder: (_) => const CivicVoiceHome()),
-                  ),
+                  onPressed: _loginUser,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF1F8A3D),
+                    foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(8),
@@ -363,6 +418,19 @@ class _LoginPageState extends State<LoginPage> {
   }
 }
 
+Map<String, dynamic> _buildFallbackReport() {
+  return {
+    'id': 0,
+    'type': 'No report submitted yet',
+    'location': 'Submit a report to see details here',
+    'description': 'Your latest report will appear here once you submit one.',
+    'severity': 'Medium',
+    'status': 'Reported',
+    'photo': '',
+    'created_at': DateTime.now().toIso8601String(),
+  };
+}
+
 class CivicVoiceHome extends StatefulWidget {
   final int initialIndex;
   const CivicVoiceHome({super.key, this.initialIndex = 0});
@@ -391,13 +459,37 @@ class _CivicVoiceHomeState extends State<CivicVoiceHome> {
     _selectedIndex = widget.initialIndex;
   }
 
-  void _onNavTap(int idx) {
+  Future<void> _openLatestReportDetails() async {
+    Map<String, dynamic> reportToShow;
+
+    try {
+      final latestReport = await DBProvider.instance.getLatestReport();
+      reportToShow = latestReport != null
+          ? Map<String, dynamic>.from(latestReport)
+          : _buildFallbackReport();
+    } catch (_) {
+      reportToShow = _buildFallbackReport();
+    }
+
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ReportDetails(report: reportToShow)),
+    );
+  }
+
+  Future<void> _onNavTap(int idx) async {
     if (idx == 2) {
       Navigator.of(
         context,
       ).push(MaterialPageRoute(builder: (_) => const ReportPage()));
       return;
     }
+
+    if (idx == 3) {
+      await _openLatestReportDetails();
+      return;
+    }
+
     setState(() => _selectedIndex = idx);
   }
 
@@ -428,7 +520,7 @@ class _CivicVoiceHomeState extends State<CivicVoiceHome> {
           const Text('Home', style: TextStyle(fontSize: 18)),
           const SizedBox(height: 12),
           const Text(
-            'Hello, Alex 👋',
+            'Hello, John 👋',
             style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 6),
@@ -639,37 +731,7 @@ class _CivicVoiceHomeState extends State<CivicVoiceHome> {
     );
   }
 
-  Widget _buildAlertsContent() {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: const [
-          Text('Alerts', style: TextStyle(fontSize: 18)),
-          SizedBox(height: 12),
-          Text(
-            'Recent notifications',
-            style: TextStyle(fontSize: 28, fontWeight: FontWeight.bold),
-          ),
-          SizedBox(height: 16),
-          ListTile(
-            leading: Icon(
-              Icons.notification_important,
-              color: Color(0xFF1F8A3D),
-            ),
-            title: Text('Report status updated'),
-            subtitle: Text('Pothole repair has begun in your area.'),
-          ),
-          SizedBox(height: 8),
-          ListTile(
-            leading: Icon(Icons.timeline, color: Color(0xFF1F8A3D)),
-            title: Text('New assembly meeting'),
-            subtitle: Text('Public works meeting scheduled for tomorrow.'),
-          ),
-        ],
-      ),
-    );
-  }
+  // Alerts view removed — not referenced by the current navigation.
 
   Widget _buildProfileContent() {
     return SingleChildScrollView(
@@ -741,12 +803,8 @@ class _CivicVoiceHomeState extends State<CivicVoiceHome> {
             style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 6),
-          const Text(
-            'john.doe@email.com',
-            style: TextStyle(color: Colors.black54),
-          ),
+
           const SizedBox(height: 4),
-          const Text('024 123 4567', style: TextStyle(color: Colors.black54)),
           const SizedBox(height: 28),
           Container(
             width: double.infinity,
@@ -847,7 +905,7 @@ class _CivicVoiceHomeState extends State<CivicVoiceHome> {
       case 1:
         return _buildReportsContent();
       case 3:
-        return _buildAlertsContent();
+        return _buildReportsContent();
       case 4:
         return _buildProfileContent();
       case 0:
@@ -873,8 +931,8 @@ class _CivicVoiceHomeState extends State<CivicVoiceHome> {
           BottomNavigationBarItem(icon: Icon(Icons.list_alt), label: 'Reports'),
           BottomNavigationBarItem(icon: Icon(Icons.add_box), label: 'Report'),
           BottomNavigationBarItem(
-            icon: Icon(Icons.notifications),
-            label: 'Alerts',
+            icon: Icon(Icons.description),
+            label: 'Report details',
           ),
           BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Profile'),
         ],
@@ -926,6 +984,24 @@ class _ReportPageState extends State<ReportPage> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _openLatestReportDetails() async {
+    Map<String, dynamic> reportToShow;
+
+    try {
+      final latestReport = await DBProvider.instance.getLatestReport();
+      reportToShow = latestReport != null
+          ? Map<String, dynamic>.from(latestReport)
+          : _buildFallbackReport();
+    } catch (_) {
+      reportToShow = _buildFallbackReport();
+    }
+
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ReportDetails(report: reportToShow)),
+    );
   }
 
   Map<String, dynamic> _buildCurrentReport() {
@@ -1080,13 +1156,65 @@ class _ReportPageState extends State<ReportPage> {
                         return;
                       }
                       try {
-                        final pos = await Geolocator.getCurrentPosition(
-                          desiredAccuracy: LocationAccuracy.high,
-                        );
-                        if (!mounted) return;
+                        Position? pos;
+                        try {
+                          pos = await Geolocator.getCurrentPosition(
+                            desiredAccuracy: LocationAccuracy.high,
+                          );
+                        } catch (_) {
+                          pos = await Geolocator.getLastKnownPosition();
+                        }
+                        if (!mounted || pos == null) {
+                          _showSnackMessage('Unable to get your location.');
+                          return;
+                        }
+
+                        final nonNullPos = pos;
+                        List<Placemark> placemarks = [];
+                        try {
+                          placemarks = await placemarkFromCoordinates(
+                            nonNullPos.latitude,
+                            nonNullPos.longitude,
+                          );
+                        } catch (_) {
+                          placemarks = [];
+                        }
+
+                        final place = placemarks.isNotEmpty
+                            ? placemarks.first
+                            : null;
+                        final locationText = place != null
+                            ? [
+                                    if (place.name?.isNotEmpty ?? false)
+                                      place.name,
+                                    if (place.street?.isNotEmpty ?? false)
+                                      place.street,
+                                    if (place.subLocality?.isNotEmpty ?? false)
+                                      place.subLocality,
+                                    if (place.locality?.isNotEmpty ?? false)
+                                      place.locality,
+                                    if (place
+                                            .subAdministrativeArea
+                                            ?.isNotEmpty ??
+                                        false)
+                                      place.subAdministrativeArea,
+                                    if (place.administrativeArea?.isNotEmpty ??
+                                        false)
+                                      place.administrativeArea,
+                                    if (place.country?.isNotEmpty ?? false)
+                                      place.country,
+                                  ]
+                                  .where(
+                                    (part) => part != null && part.isNotEmpty,
+                                  )
+                                  .join(', ')
+                            : '';
+
                         setState(
-                          () => _locationController.text =
-                              '${pos.latitude.toStringAsFixed(6)}, ${pos.longitude.toStringAsFixed(6)}',
+                          () =>
+                              _locationController.text = locationText.isNotEmpty
+                              ? locationText
+                              : '${nonNullPos.latitude.toStringAsFixed(6)}, ${nonNullPos.longitude.toStringAsFixed(6)}',
                         );
                         _showSnackMessage('Location autofilled');
                       } catch (e) {
@@ -1162,10 +1290,19 @@ class _ReportPageState extends State<ReportPage> {
                     'created_at': DateTime.now().toIso8601String(),
                   };
                   try {
-                    await DBProvider.instance.insertReport(row);
+                    final insertedId = await DBProvider.instance.insertReport(
+                      row,
+                    );
+                    final savedReport = {...row, 'id': insertedId};
+                    if (!mounted) return;
                     _showSnackMessage('Report submitted');
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => ReportDetails(report: savedReport),
+                      ),
+                    );
                   } catch (e) {
-                    _showSnackMessage('Save failed: $e');
+                    if (mounted) _showSnackMessage('Save failed: $e');
                   }
                 },
                 style: ElevatedButton.styleFrom(
@@ -1214,8 +1351,12 @@ class _ReportPageState extends State<ReportPage> {
       ),
       bottomNavigationBar: BottomNavigationBar(
         currentIndex: 2,
-        onTap: (idx) {
+        onTap: (idx) async {
           if (idx == 2) return; // already on Report
+          if (idx == 3) {
+            await _openLatestReportDetails();
+            return;
+          }
           Navigator.of(context).pushReplacement(
             MaterialPageRoute(
               builder: (_) => CivicVoiceHome(initialIndex: idx),
@@ -1230,8 +1371,8 @@ class _ReportPageState extends State<ReportPage> {
           BottomNavigationBarItem(icon: Icon(Icons.list_alt), label: 'Reports'),
           BottomNavigationBarItem(icon: Icon(Icons.add_box), label: 'Report'),
           BottomNavigationBarItem(
-            icon: Icon(Icons.notifications),
-            label: 'Alerts',
+            icon: Icon(Icons.description),
+            label: 'Report details',
           ),
           BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Profile'),
         ],
@@ -1246,14 +1387,16 @@ class ReportDetails extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final id = report['id']?.toString() ?? '';
-    final type = report['type'] ?? 'Issue';
-    final location = report['location'] ?? '';
-    final description = report['description'] ?? '';
-    final severity = report['severity'] ?? '';
-    final status = report['status'] ?? '';
-    final photo = report['photo'] as String?;
-    final photoBytes = report['photoBytes'] as Uint8List?;
+    final id = (report['id'] ?? '').toString();
+    final type = (report['type'] ?? 'Issue').toString();
+    final location = (report['location'] ?? '').toString();
+    final description = (report['description'] ?? '').toString();
+    final severity = (report['severity'] ?? '').toString();
+    final status = (report['status'] ?? '').toString();
+    final photo = report['photo']?.toString() ?? '';
+    final photoBytes = report['photoBytes'] is Uint8List
+        ? report['photoBytes'] as Uint8List
+        : null;
 
     Widget imageWidget;
     if (photoBytes != null) {
@@ -1266,7 +1409,7 @@ class ReportDetails extends StatelessWidget {
           width: double.infinity,
         ),
       );
-    } else if (photo != null && photo.isNotEmpty && File(photo).existsSync()) {
+    } else if (photo.isNotEmpty && File(photo).existsSync()) {
       imageWidget = ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: Image.file(
@@ -1694,7 +1837,10 @@ class _SignUpPageState extends State<SignUpPage> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                 ),
-                child: const Text('Sign Up', style: TextStyle(fontSize: 16)),
+                child: const Text(
+                  'Sign Up',
+                  style: TextStyle(fontSize: 16, color: Colors.white),
+                ),
               ),
             ),
             const SizedBox(height: 24),
